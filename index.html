@@ -94,10 +94,36 @@ pre.fmt{background:var(--bg);border:1px solid var(--line);border-radius:8px;padd
 input[type=range]{flex:1;min-width:160px;accent-color:var(--accent)}
 input[type=number]{width:90px;font:14px var(--font-body);color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
 input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px}
+button{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+@media (max-width:560px){
+  body{padding-top:14px}
+  h1{font-size:22px}
+  .top .muted{display:none}
+  input[type=text],textarea,input[type=number]{font-size:16px}
+  button,.btn{min-height:44px}
+  .panel{padding:14px}
+  .set{padding:12px}
+  .qcard{padding:16px;gap:14px}
+  .qtext{font-size:18px}
+  .choice{min-height:52px;padding:14px}
+  .fb{flex-direction:column;align-items:stretch}
+  .fb button{width:100%}
+  .row>button{flex:1 1 auto}
+  .seg label{padding:12px 20px}
+  #ifile{width:100%}
+  .counts{gap:10px}
+}
+.tabs{display:flex;gap:4px}
+.tab{border:0;background:none;padding:8px 12px;border-radius:8px;color:var(--muted)}
+.tab.on{background:var(--accent-soft);color:var(--accent)}
+.shared{display:flex;flex-direction:column;gap:10px;border:1px solid var(--line);border-radius:10px;padding:14px;background:var(--surface);min-width:0}
+.shared .name{font-weight:600;overflow-wrap:anywhere}
+@media (max-width:560px){.top{flex-wrap:wrap}}
 </style>
 
 <div class="wrap" id="app"></div>
 
+<script src="config.js"></script>
 <script>
 (function(){
 'use strict';
@@ -261,13 +287,15 @@ function cfgOf(set){
 
 /* ---------- views ---------- */
 function header(){
+  var c=view.name==='community';
   return '<div class="top"><button class="brand" data-act="home" aria-label="Learnbox home"><span class="logo">L</span><h1 style="font-size:20px">Learnbox</h1></button>'+
-  '<span class="muted small">Multiple-choice study sets</span></div>';
+  '<nav class="tabs" aria-label="Sections"><button class="tab'+(c?'':' on')+'" data-act="home">My sets</button><button class="tab'+(c?' on':'')+'" data-act="community">Community</button></nav></div>';
 }
 function render(){
   if(view.name==='library')renderLibrary();
   else if(view.name==='set')renderSet();
   else if(view.name==='learn')renderLearn();
+  else if(view.name==='community')renderCommunity();
 }
 
 var importText='',importName='';
@@ -324,8 +352,8 @@ function renderSet(){
   '<section class="panel"><div style="min-width:0"><h2 style="overflow-wrap:anywhere">'+esc(set.name)+'</h2><p class="muted small">'+n+' questions</p></div>'+
   barHTML(st)+
   '<div class="counts"><span><b>'+st.m+'</b> right</span><span><b>'+st.f+'</b> missed</span><span><b>'+st.n+'</b> new</span></div>'+
-  '<div class="row"><button data-act="reset">Reset progress</button><button data-act="export">Export JSON</button><button class="danger" data-act="delete" id="delbtn">Delete set</button></div>'+
-  '<div id="exportbox"></div></section>'+
+  '<div class="row"><button data-act="reset">Reset progress</button><button data-act="share">Share to community</button><button data-act="export">Export JSON</button><button class="danger" data-act="delete" id="delbtn">Delete set</button></div>'+
+  '<div id="sharebox" class="field"></div><div id="exportbox"></div></section>'+
   '<section class="panel"><h2>Practice</h2>'+
   '<div class="field"><span class="lbl">Question order</span><div class="seg" role="radiogroup" aria-label="Question order">'+
     '<label class="'+(cfg.order==='seq'?'on':'')+'"><input type="radio" name="ord" value="seq"'+(cfg.order==='seq'?' checked':'')+'>In order</label>'+
@@ -486,6 +514,100 @@ function readUpload(f){
   }).catch(function(err){setStat((err&&err.message)||'Could not read that file.',true)});
 }
 
+/* ---------- community (Supabase REST, configured in config.js) ---------- */
+var CFG=window.LEARNBOX_CONFIG||{};
+var cloud=!!(CFG.supabaseUrl&&CFG.supabaseKey);
+var comm={q:'',items:null,loading:false,err:'',msg:'',reported:{}};
+function sb(path,opts){
+  opts=opts||{};
+  var h={apikey:CFG.supabaseKey,'Content-Type':'application/json'};
+  if(/^eyJ/.test(CFG.supabaseKey))h.Authorization='Bearer '+CFG.supabaseKey;
+  var oh=opts.headers||{};for(var k in oh)h[k]=oh[k];
+  return fetch(String(CFG.supabaseUrl).replace(/\/+$/,'')+'/rest/v1/'+path,{method:opts.method||'GET',headers:h,body:opts.body}).then(function(r){
+    if(!r.ok)throw new Error('The server said '+r.status+'.');
+    return r.text().then(function(t){return t?JSON.parse(t):null});
+  });
+}
+function loadShared(){
+  comm.loading=true;comm.err='';renderCommunity();
+  var term=comm.q.replace(/[,()*%\\]/g,' ').trim();
+  var f=term?'&or=('+encodeURIComponent('title.ilike.*'+term+'*')+','+encodeURIComponent('description.ilike.*'+term+'*')+')':'';
+  sb('shared_sets?select=id,title,description,author,question_count,created_at&order=created_at.desc&limit=60'+f).then(function(rows){
+    comm.items=rows||[];comm.loading=false;if(view.name==='community')renderCommunity();
+  }).catch(function(e){comm.loading=false;comm.items=[];comm.err='Could not load the community list. '+(e&&e.message||'');if(view.name==='community')renderCommunity()});
+}
+function renderCommunity(){
+  var body;
+  if(!cloud){
+    body='<p class="notice">Community sharing is not set up on this site yet. The site owner needs to add a Supabase address and key to config.js.</p>';
+  }else{
+    var list='';
+    if(comm.loading)list='<p class="muted">Loading…</p>';
+    else if(comm.items&&comm.items.length)list=comm.items.map(function(it){
+      var d='';try{d=new Date(it.created_at).toLocaleDateString()}catch(e){}
+      return '<div class="shared"><div style="min-width:0"><div class="name">'+esc(it.title)+'</div>'+
+        '<div class="muted small">by '+esc(it.author||'Anonymous')+' · '+esc(it.question_count)+' questions · '+esc(d)+'</div>'+
+        (it.description?'<p class="small" style="margin-top:6px;overflow-wrap:anywhere">'+esc(it.description)+'</p>':'')+'</div>'+
+        '<div class="row"><button class="primary" data-act="getshared" data-id="'+esc(it.id)+'">Add to my sets</button>'+
+        '<button data-act="report" data-id="'+esc(it.id)+'"'+(comm.reported[it.id]?' disabled':'')+'>'+(comm.reported[it.id]?'Reported':'Report')+'</button></div></div>';
+    }).join('');
+    else if(comm.items)list='<p class="muted">'+(comm.q?'No sets match that search.':'No sets have been shared yet. Open one of your sets and choose Share to community.')+'</p>';
+    body='<div class="row"><input type="text" id="csearch" placeholder="Search by title or description" value="'+esc(comm.q)+'" style="flex:1;min-width:160px" aria-label="Search shared sets"><button data-act="csearch">Search</button></div>'+
+      (comm.msg?'<p class="notice ok">'+esc(comm.msg)+'</p>':'')+(comm.err?'<p class="notice">'+esc(comm.err)+'</p>':'')+'<div class="sets">'+list+'</div>';
+  }
+  app.innerHTML=header()+'<section class="panel"><h2>Community study sets</h2><p class="muted small">Sets shared by other people. Anyone can add a copy to their own library. Report anything that does not belong here.</p>'+body+'</section>';
+}
+function cleanQ(o){
+  if(!o||typeof o.q!=='string'||!Array.isArray(o.choices)||typeof o.a!=='number')return null;
+  var ch=o.choices.slice(0,12).map(function(c){return String(c).slice(0,500)});
+  if(ch.length<2||o.a<0||o.a>=ch.length)return null;
+  return {id:uid(),q:o.q.slice(0,2000),choices:ch,a:o.a,ch:typeof o.ch==='string'?o.ch.slice(0,90):''};
+}
+function getShared(id){
+  comm.msg='';comm.err='';
+  sb('shared_sets?id=eq.'+encodeURIComponent(id)+'&select=title,data').then(function(rows){
+    var row=rows&&rows[0];if(!row)throw new Error('That set is no longer available.');
+    var qs=(Array.isArray(row.data)?row.data:[]).slice(0,2000).map(cleanQ).filter(Boolean);
+    if(!qs.length)throw new Error('That set has no readable questions.');
+    var ns={id:uid(),name:String(row.title).slice(0,120),qs:qs,prog:{}};
+    sets.unshift(ns);save();view={name:'set',id:ns.id};render();window.scrollTo(0,0);
+  }).catch(function(e){comm.err='Could not add that set. '+(e&&e.message||'');renderCommunity()});
+}
+function reportShared(id){
+  comm.reported[id]=1;comm.msg='Thanks. Sets with several reports are hidden automatically.';renderCommunity();
+  sb('set_reports',{method:'POST',body:JSON.stringify({set_id:id}),headers:{Prefer:'return=minimal'}}).catch(function(){});
+}
+function shareForm(set){
+  var box=document.getElementById('sharebox');if(!box)return;
+  if(!cloud){box.innerHTML='<p class="notice">Community sharing is not set up on this site yet.</p>';return}
+  if(set.sharedId){box.innerHTML='<p class="notice ok">This set is already shared. You can find it under Community.</p>';return}
+  box.innerHTML='<label class="lbl" for="sauthor">Your name (shown publicly)</label><input type="text" id="sauthor" maxlength="40" placeholder="Anonymous">'+
+    '<label class="lbl" for="sdesc">Description</label><textarea id="sdesc" maxlength="500" style="min-height:80px;font-family:var(--font-body)" placeholder="Course, chapter, level, anything that helps people find it"></textarea>'+
+    '<label class="row small" style="gap:8px;align-items:flex-start;flex-wrap:nowrap"><input type="checkbox" id="sok"><span>Anyone can see and copy this set. I wrote these questions or have permission to share them.</span></label>'+
+    '<div class="row"><button class="primary" data-act="publish">Publish to community</button></div><p class="small" id="smsg"></p>';
+}
+function publishSet(set){
+  var msg=document.getElementById('smsg');
+  function say(t,bad){msg.textContent=t;msg.style.color=bad?'var(--bad)':'var(--good)'}
+  if(!document.getElementById('sok').checked){say('Please confirm you can share these questions.',true);return}
+  var last=0;try{last=+localStorage.getItem('learnbox.lastshare')||0}catch(e){}
+  if(Date.now()-last<60000){say('Please wait a minute before sharing again.',true);return}
+  var body={
+    title:set.name.slice(0,120),
+    description:document.getElementById('sdesc').value.trim().slice(0,500),
+    author:(document.getElementById('sauthor').value.trim()||'Anonymous').slice(0,40),
+    question_count:set.qs.length,
+    data:set.qs.map(function(q){return {q:q.q,choices:q.choices,a:q.a,ch:q.ch||''}})
+  };
+  say('Publishing…');
+  sb('shared_sets',{method:'POST',body:JSON.stringify(body),headers:{Prefer:'return=representation'}}).then(function(rows){
+    set.sharedId=rows&&rows[0]&&rows[0].id;save();
+    try{localStorage.setItem('learnbox.lastshare',String(Date.now()))}catch(e){}
+    comm.items=null;
+    say('Published. People can find it under Community.');
+  }).catch(function(e){say('Could not publish. '+(e&&e.message||''),true)});
+}
+
 /* ---------- events ---------- */
 function launch(ok){if(ok){view={name:'learn'};render();window.scrollTo(0,0)}}
 app.addEventListener('click',function(e){
@@ -516,6 +638,12 @@ app.addEventListener('click',function(e){
     if(t.getAttribute('data-sure')!=='1'){t.setAttribute('data-sure','1');t.textContent='Click again to delete';return}
     sets=sets.filter(function(x){return x.id!==view.id});save();view={name:'library'};render();
   }
+  else if(act==='community'){view={name:'community'};S=null;comm.msg='';renderCommunity();window.scrollTo(0,0);if(cloud&&comm.items===null)loadShared()}
+  else if(act==='csearch'){var si=document.getElementById('csearch');comm.q=si?si.value:'';comm.msg='';loadShared()}
+  else if(act==='getshared'){getShared(t.getAttribute('data-id'))}
+  else if(act==='report'){reportShared(t.getAttribute('data-id'))}
+  else if(act==='share'){shareForm(getSet(view.id))}
+  else if(act==='publish'){publishSet(getSet(view.id))}
   else if(act==='pick'){answer(parseInt(t.getAttribute('data-i'),10))}
   else if(act==='dk'){answer(-1)}
   else if(act==='advance'){advance()}
@@ -524,6 +652,7 @@ app.addEventListener('input',function(e){
   var id=e.target.id;
   if(id==='itext'){importText=e.target.value;updatePreview()}
   else if(id==='iname'){importName=e.target.value}
+  else if(id==='csearch'){comm.q=e.target.value}
   else if(id==='szr'||id==='szn'){
     var set=getSet(view.id),n=set.qs.length,v=parseInt(e.target.value,10);
     if(!(v>=1))return;
@@ -540,6 +669,7 @@ app.addEventListener('change',function(e){
   else if(e.target.name==='ord'){cfgOf(getSet(view.id)).order=e.target.value;save();renderSet()}
 });
 document.addEventListener('keydown',function(e){
+  if(e.target&&e.target.id==='csearch'&&e.key==='Enter'){comm.q=e.target.value;comm.msg='';loadShared();return}
   if(view.name!=='learn'||!S||S.phase!=='q')return;
   var tag=(document.activeElement||{}).tagName;if(tag==='INPUT'||tag==='TEXTAREA')return;
   if(S.answered===null){
