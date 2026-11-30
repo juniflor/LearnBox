@@ -261,7 +261,8 @@ function renderLibrary(){
   '<section class="panel"><h2>Import questions</h2>'+
   '<div><label class="lbl" for="iname">Set name</label><input type="text" id="iname" placeholder="e.g. Biology unit 3" value="'+esc(importName)+'"></div>'+
   '<div><label class="lbl" for="itext">Paste questions</label><textarea id="itext" placeholder="Paste here, or choose a file below">'+esc(importText)+'</textarea></div>'+
-  '<div class="row"><input type="file" id="ifile" accept=".txt,.csv,.tsv,.json,text/plain" aria-label="Import a file"><button data-act="example">Use example</button></div>'+
+  '<div class="row"><input type="file" id="ifile" accept=".docx,.pdf,.txt,.csv,.tsv,.json,text/plain,application/pdf" aria-label="Upload a Word, PDF or text file"><button data-act="example">Use example</button></div>'+
+  '<p class="muted small" id="fstat">Upload a Word (.docx), PDF, or text file. Files are read in your browser and are not sent anywhere.</p>'+
   '<div id="ipreview"></div>'+
   '<div class="row"><button class="primary" id="icreate" data-act="create" disabled>Create set</button></div>'+
   '<details><summary>Supported formats</summary>'+
@@ -284,7 +285,9 @@ function updatePreview(){
   if(small)h+='<p class="notice" style="margin-top:6px">'+small+' of them have fewer than 4 choices.</p>';
   r.errs.slice(0,5).forEach(function(e){h+='<p class="notice" style="margin-top:6px">'+esc(e)+'</p>'});
   if(r.errs.length>5)h+='<p class="muted small">…and '+(r.errs.length-5)+' more problems.</p>';
-  if(!r.qs.length&&!r.errs.length)h='<p class="notice">No questions found yet.</p>';
+  if(!r.qs.length&&!r.errs.length){
+    h='<p class="notice">No questions found yet.'+(/^\s*answer\s*[:=]/im.test(importText)?' I can see Answer lines but no lettered choices such as A) or B). Word does not include automatic list lettering when uploaded. Save the document as PDF and upload that instead.':'')+'</p>';
+  }
   box.innerHTML=h;btn.disabled=!r.qs.length;
 }
 
@@ -381,6 +384,65 @@ function renderLearn(){
 }
 function focusBtn(id){var b=document.getElementById(id);if(b)b.focus({preventScroll:true})}
 
+/* ---------- file upload (docx, pdf, text) ---------- */
+var LIBS={
+  mammoth:'https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.4.2/mammoth.browser.min.js',
+  pdf:'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
+  pdfWorker:'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'
+};
+var loaded={};
+function loadScript(src){
+  if(!loaded[src])loaded[src]=new Promise(function(res,rej){
+    var s=document.createElement('script');s.src=src;s.onload=res;
+    s.onerror=function(){delete loaded[src];rej(new Error('Could not load the file reader. Check your connection and try again.'))};
+    document.head.appendChild(s);
+  });
+  return loaded[src];
+}
+function setStat(msg,bad){var el=document.getElementById('fstat');if(el){el.textContent=msg;el.style.color=bad?'var(--bad)':''}}
+function readBuf(f){return new Promise(function(res,rej){var fr=new FileReader();fr.onload=function(){res(fr.result)};fr.onerror=function(){rej(new Error('Could not read that file.'))};fr.readAsArrayBuffer(f)})}
+function readTxt(f){return new Promise(function(res,rej){var fr=new FileReader();fr.onload=function(){res(String(fr.result))};fr.onerror=function(){rej(new Error('Could not read that file.'))};fr.readAsText(f)})}
+function docxText(buf){
+  return loadScript(LIBS.mammoth).then(function(){return window.mammoth.extractRawText({arrayBuffer:buf})}).then(function(r){return r.value});
+}
+function pdfText(buf){
+  return loadScript(LIBS.pdf).then(function(){return loadScript(LIBS.pdfWorker)}).then(function(){
+    var lib=window.pdfjsLib;lib.GlobalWorkerOptions.workerSrc=LIBS.pdfWorker;
+    return lib.getDocument({data:buf}).promise;
+  }).then(function(doc){
+    var pages=[],chain=Promise.resolve();
+    for(var p=1;p<=doc.numPages;p++)(function(p){
+      chain=chain.then(function(){setStat('Reading PDF page '+p+' of '+doc.numPages+'…');return doc.getPage(p)}).then(function(pg){return pg.getTextContent()}).then(function(tc){
+        var s='',lastEnd=null,lastY=null;
+        tc.items.forEach(function(it){
+          var x=it.transform[4],y=it.transform[5];
+          if(lastY!==null&&Math.abs(y-lastY)>2&&s.slice(-1)!=='\n')s+='\n',lastEnd=null;
+          else if(lastEnd!==null&&x-lastEnd>1.5&&!/\s$/.test(s)&&!/^\s/.test(it.str))s+=' ';
+          s+=it.str;lastEnd=x+(it.width||0);lastY=y;
+          if(it.hasEOL){s+='\n';lastEnd=null}
+        });
+        pages.push(s);
+      });
+    })(p);
+    return chain.then(function(){return pages.join('\n')});
+  });
+}
+function readUpload(f){
+  var name=f.name,ext=(name.split('.').pop()||'').toLowerCase();
+  setStat('Reading '+name+'…');
+  var job;
+  if(ext==='docx')job=readBuf(f).then(docxText);
+  else if(ext==='pdf')job=readBuf(f).then(pdfText);
+  else if(ext==='doc'){setStat('Old .doc files are not supported. In Word, choose Save As and pick .docx or PDF.',true);return}
+  else job=readTxt(f);
+  job.then(function(text){
+    text=String(text).split(String.fromCharCode(160)).join(' ').split(String.fromCharCode(8232)).join('\n').split(String.fromCharCode(8233)).join('\n');
+    if(!text.trim()){setStat('No text found in '+name+'. A scanned PDF is just a picture, so it needs to be text-based.',true);return}
+    importText=text;if(!importName)importName=name.replace(/\.[^.]+$/,'');renderLibrary();
+    setStat('Loaded '+name+'. Check the preview, then create the set.');
+  }).catch(function(err){setStat((err&&err.message)||'Could not read that file.',true)});
+}
+
 /* ---------- events ---------- */
 app.addEventListener('click',function(e){
   var t=e.target.closest('[data-act]');if(!t)return;
@@ -418,9 +480,7 @@ app.addEventListener('input',function(e){
 });
 app.addEventListener('change',function(e){
   if(e.target.id==='ifile'&&e.target.files[0]){
-    var f=e.target.files[0],fr=new FileReader();
-    fr.onload=function(){importText=String(fr.result);if(!importName)importName=f.name.replace(/\.[^.]+$/,'');renderLibrary()};
-    fr.readAsText(f);
+    readUpload(e.target.files[0]);
   }
 });
 document.addEventListener('keydown',function(e){
