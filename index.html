@@ -138,9 +138,63 @@ function parseJSON(text){
   });
   return {qs:out,errs:errs};
 }
+/* Textbook test-bank format: "71) Question", lettered choices, "Answer: B", then Diff:/Topic: lines and chapter headings. */
+function parseTextbook(text){
+  var lines=text.split('\n'),out=[],errs=[],pend=[],cur=null,state='idle',next=0,chapters={};
+  var CH=/^\s*(chapter|unit|part|module|lecture|week|section)\b/i;
+  var META=/^\s*(diff(iculty)?|topic|section|learning objective|objective|skill|bloom'?s?|type|page|ref(erence)?|explanation|feedback|rationale|keywords?|aacsb|accessibility|global)\b[^:\n]{0,30}:/i;
+  var NUM=/^\s*(?:Q(?:uestion)?\s*)?\d{1,4}\s*[.)\]:]/i;
+  var chName='';
+  function finish(ans){
+    var cs=cur.choices.map(markOf),ci=-1,k;
+    var ch=cs.map(function(c){return c.t});
+    if(ans!==null){
+      var m=ans.match(/^\(?([A-Za-z])\)?\s*(?:[,;&.]|and\b|$)/);
+      if(m)ci=m[1].toUpperCase().charCodeAt(0)-65;
+      else{for(k=0;k<ch.length;k++)if(ch[k].toLowerCase()===ans.toLowerCase().replace(/\.$/,''))ci=k}
+    }else{for(k=0;k<cs.length;k++)if(cs[k].c){ci=k;break}}
+    var label='"'+cur.q.slice(0,40)+'"';
+    if(ci<0||ci>=ch.length)errs.push('Question '+label+' has an answer I could not match to a choice.');
+    else if(ch.length<2)errs.push('Question '+label+' needs at least 2 choices.');
+    else out.push({id:uid(),q:cur.q,choices:ch,a:ci,ch:cur.ch,topic:''});
+    cur=null;pend=[];state='idle';
+  }
+  function begin(first){
+    var qi=-1,i;
+    for(i=pend.length-1;i>=0;i--){if(NUM.test(pend[i])){qi=i;break}}
+    if(qi<0){qi=0;for(i=pend.length-1;i>=0;i--){if(pend[i]===''){qi=i+1;break}}while(qi<pend.length&&CH.test(pend[qi]))qi++}
+    var heads=pend.slice(0,qi).filter(Boolean);
+    for(i=heads.length-1;i>=0;i--){if(CH.test(heads[i])){chName=heads[i].replace(/\s+/g,' ').slice(0,90);break}}
+    var q=pend.slice(qi).filter(Boolean).map(function(l,j){return j===0?stripQ(l):l}).join(' ').trim();
+    if(chName)chapters[chName]=1;
+    cur={q:q,choices:[first],ch:chName};state='choices';next=1;
+  }
+  lines.forEach(function(line){
+    var raw=line.trim();
+    if(state==='idle'){
+      if(raw===''){pend.push('');return}
+      var m=raw.match(/^\(?[Aa][\).]\s*(.*)$/);
+      if(m&&pend.some(Boolean)){begin(m[1]);return}
+      if(/^answer\s*[:=]/i.test(raw)){errs.push('An Answer line had no choices before it, so it was skipped.');pend=[];return}
+      if(META.test(raw)&&!NUM.test(raw)){var t=raw.match(/^\s*topic\s*:\s*(.+)$/i);if(t&&out.length)out[out.length-1].topic=t[1].trim();return}
+      pend.push(raw);return;
+    }
+    if(raw==='')return;
+    var am=raw.match(/^answer\s*[:=]\s*(.+)$/i);
+    if(am){finish(am[1].trim());return}
+    var cm=raw.match(/^\(?([A-Za-z])[\).]\s*(.*)$/);
+    if(cm&&cm[1].toUpperCase().charCodeAt(0)-65===next){cur.choices.push(cm[2]);next++;return}
+    if(NUM.test(raw)){errs.push('Question "'+cur.q.slice(0,40)+'" has no Answer line.');pend=[raw];cur=null;state='idle';return}
+    cur.choices[cur.choices.length-1]+=' '+raw;
+  });
+  if(state==='choices')errs.push('The last question "'+cur.q.slice(0,40)+'" has no Answer line.');
+  var nch=Object.keys(chapters).length;
+  return {qs:out,errs:errs,note:'Read as a numbered question bank'+(nch?' with '+nch+' chapter heading'+(nch>1?'s':''):'')+'. Diff and Topic lines are skipped.'};
+}
 function parseText(text){
   text=text.replace(/\r\n?/g,'\n').trim();
   if(!text)return {qs:[],errs:[]};
+  if(/^\s*answer\s*[:=]/im.test(text)&&/^\s*\(?[Aa][\).]\s/m.test(text)&&text[0]!=='['&&text[0]!=='{')return parseTextbook(text);
   if(text[0]==='['||text[0]==='{'){try{return parseJSON(text)}catch(e){return {qs:[],errs:['That looks like JSON but could not be read: '+e.message]}}}
   var blocks=text.split(/\n\s*\n/).map(function(b){return b.split('\n').map(function(l){return l.trim()}).filter(Boolean)}).filter(function(b){return b.length});
   var out=[],errs=[];
@@ -213,6 +267,8 @@ function renderLibrary(){
   '<details><summary>Supported formats</summary>'+
   '<p class="small muted" style="margin-top:8px"><b>Blocks</b> (any number of choices, blank line between questions). Mark the correct choice with <code>*</code>, or add an <code>Answer: B</code> line:</p>'+
   '<pre class="fmt">What is the powerhouse of the cell?\nA) Nucleus\nB) Mitochondria*\nC) Ribosome\nD) Golgi body\n\nWhich gas do plants absorb?\nOxygen\nCarbon dioxide*\nNitrogen\nHelium\nAnswer: Carbon dioxide</pre>'+
+  '<p class="small muted"><b>Textbook test bank</b> (numbered questions, lettered choices, an Answer line, optional Diff/Topic lines and chapter headings, pasted straight from Word or a PDF):</p>'+
+  '<pre class="fmt">Chapter 11 Fluids\n\n71) A hydraulic press multiplies a force by 100, which is done at the expense of\nA) energy, which is divided by 100.\nB) the distance through which the force acts.\nC) the time through which the force acts.\nD) the mechanism providing the force.\nE) none of the above\nAnswer: B\nDiff: 2\nTopic: Pascal&#39;s Principle</pre>'+
   '<p class="small muted"><b>One per line</b> (CSV or tab separated). The first answer is the correct one:</p>'+
   '<pre class="fmt">Capital of France?,Paris,Lyon,Nice,Lille\nLargest planet?\tJupiter\tSaturn\tMars\tVenus</pre>'+
   '<p class="small muted"><b>JSON</b>: an array of <code>{"question","choices":[…],"answer":"text or index"}</code>.</p></details></section>';
@@ -237,7 +293,7 @@ function renderSet(){
   var st=stats(set);
   var items=set.qs.map(function(q){
     var l=lvl(set,q.id);
-    return '<div class="qitem"><div><div>'+esc(q.q)+'</div><div class="muted small">Answer: '+esc(q.choices[q.a])+' · '+q.choices.length+' choices</div></div><span class="pill '+(l>=2?'good':l===1?'':'new')+'">'+(l>=2?'Mastered':l===1?'Familiar':'New')+'</span></div>';
+    return '<div class="qitem"><div><div>'+esc(q.q)+'</div><div class="muted small">'+(q.ch?esc(q.ch)+' · ':'')+'Answer: '+esc(q.choices[q.a])+' · '+q.choices.length+' choices</div></div><span class="pill '+(l>=2?'good':l===1?'':'new')+'">'+(l>=2?'Mastered':l===1?'Familiar':'New')+'</span></div>';
   }).join('');
   var done=st.m===st.t;
   app.innerHTML=header()+
