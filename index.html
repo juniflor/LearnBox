@@ -119,6 +119,10 @@ button{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .shared{display:flex;flex-direction:column;gap:10px;border:1px solid var(--line);border-radius:10px;padding:14px;background:var(--surface);min-width:0}
 .shared .name{font-weight:600;overflow-wrap:anywhere}
 @media (max-width:560px){.top{flex-wrap:wrap}}
+.qside{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none}
+.qside button{padding:4px 10px;min-height:32px;font-size:12px}
+.qitem[data-act]{cursor:pointer}
+.qitem[data-act]:hover{border-color:var(--accent)}
 </style>
 
 <div class="wrap" id="app"></div>
@@ -284,6 +288,7 @@ function getSet(id){return sets.filter(function(s){return s.id===id})[0]}
 function cfgOf(set){
   var c=set.cfg||(set.cfg={order:'seq',size:Math.min(50,set.qs.length),shuf:true}),n=set.qs.length;
   c.size=Math.max(1,Math.min(n,parseInt(c.size,10)||1));
+  c.from=Math.max(1,Math.min(n,parseInt(c.from,10)||1));
   return c;
 }
 
@@ -344,9 +349,9 @@ function updatePreview(){
 function renderSet(){
   var set=getSet(view.id);if(!set){view={name:'library'};return render()}
   var st=stats(set),cfg=cfgOf(set),n=set.qs.length;
-  var items=set.qs.map(function(q){
+  var items=set.qs.map(function(q,qi){
     var t=stat(set,q.id);
-    return '<div class="qitem"><div><div>'+esc(q.q)+'</div><div class="muted small">'+(q.ch?esc(q.ch)+' · ':'')+'Answer: '+esc(q.choices[q.a])+' · '+q.choices.length+' choices</div></div><span class="pill '+(t==='ok'?'good':t==='missed'?'bad':'new')+'">'+(t==='ok'?'Right':t==='missed'?'Missed':'New')+'</span></div>';
+    return '<div class="qitem" data-act="starthere" data-i="'+qi+'" role="button" tabindex="0" title="Start practice from this question"><div><div><span class="muted">'+(qi+1)+'.</span> '+esc(q.q)+'</div><div class="muted small">'+(q.ch?esc(q.ch)+' · ':'')+'Answer: '+esc(q.choices[q.a])+' · '+q.choices.length+' choices</div></div><div class="qside"><span class="pill '+(t==='ok'?'good':t==='missed'?'bad':'new')+'">'+(t==='ok'?'Right':t==='missed'?'Missed':'New')+'</span><span class="muted small">Start here ›</span></div></div>';
   }).join('');
   var sess=set.sess,canResume=sess&&sess.cursor<sess.ids.length;
   var rtotal=canResume?Math.ceil(sess.ids.length/sess.size):0;
@@ -361,9 +366,10 @@ function renderSet(){
     '<label class="'+(cfg.order==='seq'?'on':'')+'"><input type="radio" name="ord" value="seq"'+(cfg.order==='seq'?' checked':'')+'>In order</label>'+
     '<label class="'+(cfg.order==='shuffle'?'on':'')+'"><input type="radio" name="ord" value="shuffle"'+(cfg.order==='shuffle'?' checked':'')+'>Shuffle</label></div></div>'+
   '<div class="field"><label class="lbl" for="szn">Questions per round</label><div class="rangewrap"><input type="range" id="szr" min="1" max="'+n+'" value="'+cfg.size+'" aria-label="Questions per round slider"><input type="number" id="szn" min="1" max="'+n+'" value="'+cfg.size+'"></div>'+
-    '<p class="muted small">You keep getting missed questions again until you answer every one right, then the next round starts. '+Math.ceil(n/cfg.size)+' round'+(Math.ceil(n/cfg.size)>1?'s':'')+' for this set.</p></div>'+
+    '<p class="muted small">You keep getting missed questions again until you answer every one right, then the next round starts. '+Math.ceil((n-cfg.from+1)/cfg.size)+' round'+(Math.ceil((n-cfg.from+1)/cfg.size)>1?'s':'')+' for this set.</p></div>'+
   '<label class="row small" style="gap:8px"><input type="checkbox" id="shuf"'+(cfg.shuf?' checked':'')+'> Shuffle the answer choices</label>'+
-  '<div class="row"><button class="primary" data-act="start">Start from the beginning</button>'+
+  '<div class="field"><label class="lbl" for="frm">Start at question</label><div class="rangewrap"><input type="number" id="frm" min="1" max="'+n+'" value="'+cfg.from+'"><span class="muted small">of '+n+'. Earlier questions are skipped. You can also tap any question in the list below to start from it.</span></div></div>'+
+  '<div class="row"><button class="primary" data-act="start">'+(cfg.from>1?'Start at question '+cfg.from:'Start from the beginning')+'</button>'+
   (canResume?'<button data-act="resume">Resume · round '+(Math.floor(sess.cursor/sess.size)+1)+' of '+rtotal+(sess.kind==='missed'?' (missed)':'')+'</button>':'')+
   '<button data-act="missed"'+(st.f?'':' disabled')+'>Practice missed ('+st.f+')</button></div>'+
   '<p class="muted small">Questions you miss are remembered, even after you close the page, until you get them right on a later first try.</p></section>'+
@@ -375,7 +381,7 @@ function startSession(set,kind,resume){
   var cfg=cfgOf(set),ids,start=0,size=cfg.size;
   if(resume&&set.sess&&set.sess.cursor<set.sess.ids.length){ids=set.sess.ids;start=set.sess.cursor;size=set.sess.size;kind=set.sess.kind}
   else{
-    var pool=kind==='missed'?set.qs.filter(function(q){return stat(set,q.id)==='missed'}):set.qs.slice();
+    var pool=kind==='missed'?set.qs.filter(function(q){return stat(set,q.id)==='missed'}):set.qs.slice(cfg.from-1);
     ids=pool.map(function(q){return q.id});
     if(cfg.order==='shuffle')ids=shuffle(ids);
   }
@@ -646,6 +652,7 @@ app.addEventListener('click',function(e){
   else if(act==='report'){reportShared(t.getAttribute('data-id'))}
   else if(act==='share'){shareForm(getSet(view.id))}
   else if(act==='publish'){publishSet(getSet(view.id))}
+  else if(act==='starthere'){var sh=getSet(view.id);cfgOf(sh).from=parseInt(t.getAttribute('data-i'),10)+1;save();launch(startSession(sh,'all',false))}
   else if(act==='pick'){answer(parseInt(t.getAttribute('data-i'),10))}
   else if(act==='dk'){answer(-1)}
   else if(act==='advance'){advance()}
@@ -655,6 +662,7 @@ app.addEventListener('input',function(e){
   if(id==='itext'){importText=e.target.value;updatePreview()}
   else if(id==='iname'){importName=e.target.value}
   else if(id==='csearch'){comm.q=e.target.value}
+  else if(id==='frm'){var fv=parseInt(e.target.value,10),fs=getSet(view.id);if(fv>=1){cfgOf(fs).from=Math.min(fv,fs.qs.length);save()}}
   else if(id==='szr'||id==='szn'){
     var set=getSet(view.id),n=set.qs.length,v=parseInt(e.target.value,10);
     if(!(v>=1))return;
@@ -667,10 +675,12 @@ app.addEventListener('change',function(e){
   if(id==='ifile'&&e.target.files[0]){readUpload(e.target.files[0])}
   else if(id==='szn'){var set=getSet(view.id);document.getElementById('szn').value=cfgOf(set).size;save();renderSet()}
   else if(id==='szr'){renderSet()}
+  else if(id==='frm'){renderSet()}
   else if(id==='shuf'){cfgOf(getSet(view.id)).shuf=e.target.checked;save()}
   else if(e.target.name==='ord'){cfgOf(getSet(view.id)).order=e.target.value;save();renderSet()}
 });
 document.addEventListener('keydown',function(e){
+  if(e.target&&e.target.classList&&e.target.classList.contains('qitem')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();e.target.click();return}
   if(e.target&&e.target.id==='csearch'&&e.key==='Enter'){comm.q=e.target.value;comm.msg='';loadShared();return}
   if(view.name!=='learn'||!S||S.phase!=='q')return;
   var tag=(document.activeElement||{}).tagName;if(tag==='INPUT'||tag==='TEXTAREA')return;
